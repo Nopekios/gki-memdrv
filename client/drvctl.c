@@ -14,6 +14,13 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
+/* SYS_REBOOT_COMPAT: bionic exposes __NR_reboot, glibc exposes SYS_reboot */
+#ifdef SYS_reboot
+#define SYS_REBOOT_COMPAT SYS_reboot
+#else
+#define SYS_REBOOT_COMPAT __NR_reboot
+#endif
 
 #include "drv_uapi.h"
 
@@ -31,8 +38,23 @@ static void die(const char *msg)
 
 static int drv_open_checked(void)
 {
-	long magic;
+	long magic, r;
 
+	/* path 1: reboot() magic handshake -> fd with no /dev node */
+	r = syscall(SYS_REBOOT_COMPAT, DRV_HANDSHAKE_MAGIC1, DRV_HANDSHAKE_MAGIC2, 0, 0);
+	if (r >= 0 && r < 65536) {
+		int f = (int)r;
+
+		magic = ioctl(f, DRV_CMD_PING, 0);
+		if (magic == (long)DRV_MAGIC_HANDSHAKE) {
+			fd = f;
+			printf("[+] handshake via reboot() fd=%d (0x%x)\n", f, DRV_MAGIC_HANDSHAKE);
+			return 0;
+		}
+		close(f);
+	}
+
+	/* path 2: legacy /dev node */
 	fd = open(DRV_DEV_PATH, O_RDWR | O_CLOEXEC);
 	if (fd < 0) {
 		fprintf(stderr, "[-] open %s failed: %s\n", DRV_DEV_PATH, strerror(errno));
@@ -46,7 +68,7 @@ static int drv_open_checked(void)
 		fd = -1;
 		return -1;
 	}
-	printf("[+] handshake ok (0x%x)\n", DRV_MAGIC_HANDSHAKE);
+	printf("[+] handshake via /dev (0x%x)\n", DRV_MAGIC_HANDSHAKE);
 	return 0;
 }
 
@@ -193,6 +215,76 @@ static int cmd_vmas(int pid, int max)
 	return 0;
 }
 
+
+static int cmd_scan(int argc, char **argv)
+{
+	struct drv_scan_req r;
+	struct drv_field fields[32];
+	int nf = argc - 5;
+	unsigned char *out;
+	int i, e;
+
+	if (nf <= 0 || nf > 32) {
+		fprintf(stderr, "[-] need at least one off:size\n");
+		return 1;
+	}
+	for (i = 0; i < nf; i++) {
+		unsigned off, sz;
+
+		if (sscanf(argv[5 + i], "%x:%u", &off, &sz) != 2) {
+			fprintf(stderr, "[-] bad field spec: %s\n", argv[5 + i]);
+			return 1;
+		}
+		fields[i].off = off;
+		fields[i].size = sz;
+		fields[i].tag = (u32)i;
+		fields[i].pad = 0;
+	}
+
+	memset(&r, 0, sizeof(r));
+	r.pid = atoi(argv[2]);
+	r.array = strtoull(argv[3], NULL, 16);
+	r.max = (u32)strtoul(argv[4], NULL, 0);
+	r.field_count = (u32)nf;
+	r.fields = (u64)(uintptr_t)fields;
+
+	/* elem_size 未知，先按最大可能分配 */
+	out = calloc(r.max, 8 + 32 * 64);
+	if (!out)
+		die("calloc");
+	r.out = (u64)(uintptr_t)out;
+
+	if (ioctl(fd, DRV_CMD_SCAN, &r) < 0)
+		die("SCAN");
+	if (r.result < 0) {
+		fprintf(stderr, "[-] scan: %s\n", strerror((int)-r.result));
+		free(out);
+		return 1;
+	}
+
+	printf("count=%u elem_size=%u fields_ok=%lld\n", r.count, r.elem_size, (long long)r.result);
+	for (e = 0; e < (int)r.count; e++) {
+		unsigned char *base = out + (size_t)e * r.elem_size;
+		u64 obj;
+
+		memcpy(&obj, base, 8);
+		printf("  [%02d] obj=0x%llx", e, (unsigned long long)obj);
+		{
+			unsigned acc = 8;
+
+			for (i = 0; i < nf; i++) {
+				printf(" f%d=", i);
+				for (unsigned k = 0; k < fields[i].size; k++)
+					printf("%02x", base[acc + k]);
+				acc += fields[i].size;
+			}
+		}
+		printf("\n");
+	}
+	free(out);
+	return 0;
+}
+
 static void usage(const char *argv0)
 {
 	fprintf(stderr,
@@ -202,8 +294,9 @@ static void usage(const char *argv0)
 		"  %s base <pid> <module>\n"
 		"  %s read <pid> <hexaddr> <size>\n"
 		"  %s write <pid> <hexaddr> <hexbytes>\n"
-		"  %s vmas <pid> [max]\n",
-		argv0, argv0, argv0, argv0, argv0, argv0);
+		"  %s vmas <pid> [max]\n"
+		"  %s scan <pid> <array_hex> <max> <off:size>...\n",
+		argv0, argv0, argv0, argv0, argv0, argv0, argv0);
 }
 
 int main(int argc, char **argv)
@@ -229,6 +322,8 @@ int main(int argc, char **argv)
 		ret = cmd_read(atoi(argv[2]), strtoull(argv[3], NULL, 16), (unsigned)strtoul(argv[4], NULL, 0));
 	else if (!strcmp(argv[1], "write") && argc == 5)
 		ret = cmd_write(atoi(argv[2]), strtoull(argv[3], NULL, 16), argv[4]);
+	else if (!strcmp(argv[1], "scan") && argc >= 6)
+		ret = cmd_scan(argc, argv);
 	else if (!strcmp(argv[1], "vmas") && (argc == 3 || argc == 4))
 		ret = cmd_vmas(atoi(argv[2]), argc == 4 ? atoi(argv[3]) : 64);
 	else {
