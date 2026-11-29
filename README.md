@@ -146,3 +146,55 @@ MISS get_cmdline
 ```
 
 `get_cmdline` 没进 `__ksymtab`。改成用页表遍历直接读 `mm->arg_start` 的 argv[0]，包名匹配照样工作。
+
+## 引擎阶段实测（2026-11-29 第二轮）
+
+### SCAN 批量引擎：可用
+
+一次 ioctl 走完 `World -> PersistentLevel -> Actors` 并把每个 actor 的三个字段打包回用户态：
+
+```
+World   = 0x709b6c1a80
+Level   = 0x70ae819ba0
+Actors  = data 0x70c42ab0a0  num 245
+SCAN    r=0 elem_size=32 count=186 fields_ok=558
+  [00] obj=0x709b60c040 class=0x71954fd780 root=0x0
+  [01] obj=0x709b901a80 class=0x71950888c0 root=0x7140089280
+  [04] obj=0x709c35e680 class=0x70d5d17080 root=0x7166bbaf00 pstate=0x7f4dc
+```
+
+245 个 actor、186 条成功解引用、558 个字段值，全部在一次 mm-lock 内完成。
+这就是给 overlay 用的性能主路径：每帧一次 ioctl，不再逐字段往返。
+
+字段描述在用户态下发（`off/size` 数组），所以游戏更新只需要改 `offsets.json`，不用重编内核。
+
+### reboot() 魔数握手：被 KernelSU 抢占同一 hook 点
+
+重启后**未加载本模块**时，`/sys/kernel/debug/kprobes/list` 里已经有 2 条：
+
+```
+0000000000000000  k  __arm64_sys_reboot+0x0
+0000000000000000  k  __arm64_sys_reboot+0x0
+```
+
+这是 KernelSU-Next 自己的 su 通道（它就是用 `__arm64_sys_reboot` 做 kprobe 的）。
+本模块再注册第 3 条，`register_kprobe` 返回 0、`kprobes/list` 里也能看到，但 `pre_handler` 从不被执行——
+实测 `HS_STATS` 命中计数在触发 reboot syscall 前后完全不变。
+
+对照实验：用 tracefs 单独挂 `p:rbtest __arm64_sys_reboot`（模块未加载时）能正常命中并写入 trace buffer，
+说明 kprobe 机制本身没问题，是 KSU 已占位导致的叠加冲突。
+
+**结论**：本机不要走 reboot 握手，保留 `/dev` 节点通道。设备节点名用 `DEV_NAME=` 换成不显眼的，
+隐藏靠 `HIDE_SELF_MODULE=1`（摘 `/proc/modules` + `/sys/module`）。
+
+### 当前能力矩阵
+
+| 能力 | 状态 |
+|---|---|
+| 跨进程读 / 写 | 可用 |
+| 模块基址 / VMA 枚举 | 可用 |
+| 进程查找（comm + argv0） | 可用 |
+| SCAN 批量提取 | 可用（本阶段核心） |
+| 握手 reboot 通道 | 被 KSU 占用，不可用 |
+| 硬件断点 | 未实现（符号 `modify_user_hw_breakpoint` GKI 未导出，需走 `register_wide_hw_breakpoint` + pid 过滤） |
+| PTE 改属性 / 代码 patch | 未实现 |
