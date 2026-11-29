@@ -104,7 +104,13 @@ long drv_scan(struct drv_scan_req *r)
 		return -ENOMEM;
 	}
 
-	mmap_read_lock(mm);
+	if (!mmap_read_trylock(mm)) {
+		mmput(mm);
+		drv_put_task(task);
+		kfree(kbuf);
+		kfree(fields);
+		return -EAGAIN;
+	}
 
 	memset(&hdr, 0, sizeof(hdr));
 	if (read_kva(mm, r->array, &hdr, sizeof(hdr)) || !hdr.data || hdr.num <= 0) {

@@ -122,7 +122,12 @@ long drv_read_mem(pid_t pid, u64 va, void __user *dst, u32 size)
 		return -EINVAL;
 	}
 
-	mmap_read_lock(mm);
+	/* trylock：游戏占着 mmap 写锁时不要等，直接让用户态跳过这次采样 */
+	if (!mmap_read_trylock(mm)) {
+		mmput(mm);
+		drv_put_task(task);
+		return -EAGAIN;
+	}
 	while (done < size) {
 		u64 cur = va + done;
 		u64 pa = drv_walk(mm, cur);
@@ -202,7 +207,12 @@ long drv_write_mem(pid_t pid, u64 va, const void __user *src, u32 size)
 		return -EINVAL;
 	}
 
-	mmap_read_lock(mm);
+	/* trylock：游戏占着 mmap 写锁时不要等，直接让用户态跳过这次采样 */
+	if (!mmap_read_trylock(mm)) {
+		mmput(mm);
+		drv_put_task(task);
+		return -EAGAIN;
+	}
 	while (done < size) {
 		u64 cur = va + done;
 		u64 pa = drv_walk(mm, cur);
@@ -261,7 +271,11 @@ long drv_read_multi(pid_t pid, const u64 __user *addrs, const u64 __user *bufs,
 	}
 
 	*ok_count = 0;
-	mmap_read_lock(mm);
+	if (!mmap_read_trylock(mm)) {
+		mmput(mm);
+		drv_put_task(task);
+		return -EAGAIN;
+	}
 	for (i = 0; i < count; i++) {
 		u64 a, b;
 		u32 sz;

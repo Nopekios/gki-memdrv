@@ -66,7 +66,11 @@ long drv_module_base(pid_t pid, const char __user *uname, u64 *base, u64 *vmsize
 		return -EINVAL;
 	}
 
-	mmap_read_lock(mm);
+	if (!mmap_read_trylock(mm)) {
+		mmput(mm);
+		drv_put_task(task);
+		return -EAGAIN;
+	}
 	{
 		VMA_ITERATOR(vmi, mm, 0);
 
@@ -191,7 +195,11 @@ long drv_dump_vmas(pid_t pid, void __user *ubuf, u32 max, u32 *count)
 		return -EINVAL;
 	}
 
-	mmap_read_lock(mm);
+	if (!mmap_read_trylock(mm)) {
+		mmput(mm);
+		drv_put_task(task);
+		return -EAGAIN;
+	}
 	{
 		VMA_ITERATOR(vmi, mm, 0);
 
