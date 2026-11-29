@@ -29,14 +29,16 @@ static int kd_reboot_pre(struct kprobe *p, struct pt_regs *regs)
 	static unsigned long seen_jiffies;
 	static int seen_pid, seen_fd;
 
-	if (!sr || !virt_addr_valid(sr))
+	/* arm64 内核栈是 vmalloc 出来的，virt_addr_valid() 对它会返回 false，
+	 * 用内核地址高 16 位全 1 这个特征判断即可。 */
+	if (!sr || ((unsigned long)sr >> 48) != 0xffffUL)
 		return 0;
 
 	magic1 = (int)sr->regs[0];
 	magic2 = (int)sr->regs[1];
 
 #if KCFG_VERBOSE_LOG
-	pr_info("[%s] reboot probe magic1=%x magic2=%x cmd=%lx\n",
+	pr_warn("[%s] reboot probe magic1=%x magic2=%x cmd=%lx\n",
 		KCFG_DEV_NAME, magic1, magic2, (unsigned long)sr->regs[2]);
 #endif
 	if (magic1 != DRV_HANDSHAKE_MAGIC1 || magic2 != DRV_HANDSHAKE_MAGIC2)
