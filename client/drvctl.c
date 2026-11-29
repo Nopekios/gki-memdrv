@@ -42,6 +42,8 @@ static int drv_open_checked(void)
 
 	/* path 1: reboot() magic handshake -> fd with no /dev node */
 	r = syscall(SYS_REBOOT_COMPAT, DRV_HANDSHAKE_MAGIC1, DRV_HANDSHAKE_MAGIC2, 0, 0);
+	if (getenv("DRV_DEBUG"))
+		fprintf(stderr, "[dbg] reboot() -> %ld errno=%d\n", r, errno);
 	if (r >= 0 && r < 65536) {
 		int f = (int)r;
 

@@ -25,6 +25,12 @@ static int kd_reboot_pre(struct kprobe *p, struct pt_regs *regs)
 	static unsigned long seen_jiffies;
 	static int seen_pid, seen_fd;
 
+#if KCFG_VERBOSE_LOG
+	pr_info("[%s] reboot probe x0=%lx x1=%lx x2=%lx x3=%lx\n",
+		KCFG_DEV_NAME, (unsigned long)regs->regs[0],
+		(unsigned long)regs->regs[1], (unsigned long)regs->regs[2],
+		(unsigned long)regs->regs[3]);
+#endif
 	if (magic1 != DRV_HANDSHAKE_MAGIC1 || magic2 != DRV_HANDSHAKE_MAGIC2)
 		return 0;                 /* not ours: run the real syscall */
 
