@@ -4,27 +4,20 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
-    inputs:
-      kmi:
-        description: 'KMI (android16-6.12 / android15-6.6 / all)'
-        required: false
-        default: 'android16-6.12'
 
-env:
-  DDK_TAG: '20260828'   # ghcr.io/ylarod/ddk 最新 release，6.12 需要这个及以后（KCFI）
-
+# 说明：image 必须写成完整字符串。
+# 注意 jobs.<job_id>.container.image 不允许引用 env context，否则 workflow 解析失败。
 jobs:
   kmod:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        kmi:
-          - android16-6.12
-          - android15-6.6
-          - android14-6.1
+        include:
+          - kmi: android16-6.12
+            image: ghcr.io/ylarod/ddk:android16-6.12-20260828
     container:
-      image: ghcr.io/ylarod/ddk:${{ matrix.kmi }}-${{ env.DDK_TAG }}
+      image: ${{ matrix.image }}
       options: --user root
     steps:
       - uses: actions/checkout@v4
@@ -33,16 +26,21 @@ jobs:
         run: |
           echo "KERNEL_SRC=$KERNEL_SRC"
           ls "$KERNEL_SRC" | head
-          test -f "$KERNEL_SRC/Module.symvers" && echo "symvers OK: $(wc -l < $KERNEL_SRC/Module.symvers) symbols" || echo "NO SYMVERS"
+          if [ -f "$KERNEL_SRC/Module.symvers" ]; then
+            echo "symvers: $(wc -l < $KERNEL_SRC/Module.symvers) symbols"
+          else
+            echo "!! NO Module.symvers -> MODVERSIONS CRC 无法生成"
+          fi
           clang --version | head -2
 
       - name: build driver
         run: |
+          set -o pipefail
           cd driver
           make clean || true
-          make -j"$(nproc)" VERBOSE=1
-          file *.ko || true
-          modinfo ./*.ko 2>/dev/null | head -20 || true
+          make -j"$(nproc)" 2>&1 | tee build.log
+          ls -l *.ko
+          file ./*.ko || true
 
       - name: upload ko
         uses: actions/upload-artifact@v4
@@ -50,6 +48,14 @@ jobs:
           name: gki-memdrv-${{ matrix.kmi }}
           path: driver/*.ko
           if-no-files-found: error
+
+      - name: upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ matrix.kmi }}
+          path: driver/build.log
+          if-no-files-found: ignore
 
   client:
     runs-on: ubuntu-latest
@@ -65,7 +71,8 @@ jobs:
             -DANDROID_STL=c++_static \
             -DCMAKE_BUILD_TYPE=Release
           cmake --build out/client -j"$(nproc)"
-          ls -l out/client/
+          ls -l out/client/drvctl
+          file out/client/drvctl
 
       - name: upload client
         uses: actions/upload-artifact@v4
@@ -73,31 +80,3 @@ jobs:
           name: gki-memdrv-client
           path: out/client/drvctl
           if-no-files-found: error
-
-  bundle:
-    needs: [ kmod, client ]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: pack
-        run: |
-          mkdir -p dist
-          for d in artifacts/*; do
-            n=$(basename "$d")
-            mkdir -p "dist/$n"
-            cp -r "$d"/* "dist/$n"/ 2>/dev/null || true
-          done
-          # 只保留目标 KMI 的 ko + client
-          cd dist
-          tar -czf ../gki-memdrv-android16-6.12.tar.gz \
-            gki-memdrv-android16-6.12/*.ko \
-            gki-memdrv-client/* 2>/dev/null || true
-          ls -l
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: gki-memdrv-bundle
-          path: gki-memdrv-android16-6.12.tar.gz
