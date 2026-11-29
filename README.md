@@ -104,3 +104,45 @@ ksud insmod /data/adb/agentd/bin/gki_memdrv.ko
 ## License
 
 GPL-2.0（内核模块必须 GPL 才能用 `kallsyms_lookup_name` 等导出符号）
+
+## 实测记录（2026-11-29 / Lenovo TB323FU / 6.12.30-android16-5）
+
+| 步骤 | 结果 |
+|---|---|
+| 构建 | GitHub Actions #4 全绿（kmod android16-6.12 + client arm64） |
+| insmod | `RC=0`，生成 `/dev/kd_7f3a91c2`（`crw------- root root 10,97`） |
+| 握手 | `0x1008a1c3` |
+| ABI | `1.0.0`，page=4096，va_bits=39，features=`RW|MULTI` |
+| find | `MainThread-UE4` 与 `com.tencent.tmgp.pubgmhd` 都命中 **pid 3592** |
+| libUE4.so | base=`0x7b19e01000` size=`0x183e9000`（与历史 frida dump 的 BaseAddress 完全一致） |
+
+### UE4 数据链真机验证
+
+```
+libUE4.so            0x7b19e01000
+GEngine  (+0x181BC008)      -> 0x0000007ACE641120
+GameViewport (UEngine+0x8E8)-> 0x0000007B52E37780
+World    (Viewport+0x78)    -> 0x00000079D2518080
+GameState   (World+0xAD8)   -> 0x0000007A3CBD5580
+PersistentLevel(World+0xB8) -> 0x00000079BBE23740
+GameInstance(World+0xB20)   -> 0x0000007AC51D30D0
+```
+
+四条跳全部返回合法堆指针，链可用。
+
+### vermagic 结论（KMI 的真相）
+
+编出来的模块：`vermagic=6.12.76-4k SMP preempt mod_unload modversions aarch64`
+设备内核：`6.12.30-android16-5-g1750f757fabe-ab13938768-4k`
+
+**直接加载成功**。GKI 的 KMI 机制只认 `android16-6.12` 这条分支的 ABI，patch 版本号（6.12.30 vs 6.12.76）不参与拦截。这就是 KernelSU 的 LKM 能一份 ko 跨机型的同一套机制——不用改 vermagic，不用 ksud 特殊通道。
+
+### GKI 裁剪的符号
+
+43 个未定义符号里只有 1 个 MISS：
+
+```
+MISS get_cmdline
+```
+
+`get_cmdline` 没进 `__ksymtab`。改成用页表遍历直接读 `mm->arg_start` 的 argv[0]，包名匹配照样工作。
