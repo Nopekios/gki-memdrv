@@ -34,6 +34,7 @@ typedef int64_t  s64;
 /* ---------------- ioctl commands ---------------- */
 #define DRV_CMD_PING        0x00
 #define DRV_CMD_VERSION     0x01
+#define DRV_CMD_HS_STATS    0x02   /* reboot probe diagnostics */
 #define DRV_CMD_READ        0x0B
 #define DRV_CMD_WRITE       0x0C
 #define DRV_CMD_MODULE_BASE 0x10
@@ -116,6 +117,15 @@ struct drv_scan_req {
 	u32  count;        /* out: elements written */
 	u32  pad;
 	s64  result;       /* out: fields successfully read */
+};
+
+struct drv_hs_stats {
+	u32 hits;        /* how many times the kprobe pre_handler ran */
+	u32 accepted;    /* how many passed the magic check */
+	u64 last_x0;
+	u64 last_x1;
+	u64 last_x2;
+	s64 last_fd;
 };
 
 struct drv_version {

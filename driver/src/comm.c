@@ -27,6 +27,14 @@ static long drv_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case DRV_CMD_PING:
 		return DRV_MAGIC_HANDSHAKE;
 
+	case DRV_CMD_HS_STATS: {
+		struct drv_hs_stats s = *drv_hs_get();
+
+		if (copy_to_user(uarg, &s, sizeof(s)))
+			return -EFAULT;
+		return 0;
+	}
+
 	case DRV_CMD_VERSION: {
 		struct drv_version v;
 

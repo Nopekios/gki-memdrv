@@ -17,6 +17,8 @@ static struct kprobe g_reboot_kp = {
 	.symbol_name = "__arm64_sys_reboot",
 };
 
+struct drv_hs_stats g_hs = { 0 };
+
 static int kd_reboot_pre(struct kprobe *p, struct pt_regs *regs)
 {
 	unsigned long x0 = regs->regs[0], x1 = regs->regs[1];
@@ -24,6 +26,11 @@ static int kd_reboot_pre(struct kprobe *p, struct pt_regs *regs)
 	int fd;
 	static unsigned long seen_jiffies;
 	static int seen_pid, seen_fd;
+
+	g_hs.hits++;
+	g_hs.last_x0 = x0;
+	g_hs.last_x1 = x1;
+	g_hs.last_x2 = (unsigned long)regs->regs[2];
 
 	/* entry log first: proves the probe fires at all */
 	pr_warn("[%s] reboot kprobe x0=%lx x1=%lx x2=%lx lr=%lx\n",
@@ -56,7 +63,9 @@ static int kd_reboot_pre(struct kprobe *p, struct pt_regs *regs)
 		return 1;
 	}
 
+	g_hs.accepted++;
 	fd = anon_inode_getfd("kdx", &drv_fops, NULL, O_RDWR | O_CLOEXEC);
+	g_hs.last_fd = fd;
 	seen_pid = current->pid;
 	seen_fd = fd;
 	seen_jiffies = jiffies;
@@ -83,4 +92,10 @@ int drv_handshake_register(void)
 void drv_handshake_unregister(void)
 {
 	unregister_kprobe(&g_reboot_kp);
+}
+
+/* exposed through DRV_CMD_HS_STATS for headless diagnosis */
+struct drv_hs_stats *drv_hs_get(void)
+{
+	return &g_hs;
 }

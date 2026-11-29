@@ -46,6 +46,7 @@ long drv_scan(struct drv_scan_req *req);
 
 /* ---- handshake.c ---- */
 int drv_handshake_register(void);
+struct drv_hs_stats *drv_hs_get(void);
 void drv_handshake_unregister(void);
 
 /* ---- conceal.c ---- */
