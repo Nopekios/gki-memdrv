@@ -49,7 +49,7 @@ void drv_put_task(struct task_struct *t)
 }
 
 /* ---------- 页表遍历 ---------- */
-static u64 drv_walk(struct mm_struct *mm, u64 va)
+u64 drv_walk(struct mm_struct *mm, u64 va)
 {
 	pgd_t *pgd;
 	p4d_t *p4d;

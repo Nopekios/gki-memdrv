@@ -12,6 +12,8 @@
 #include <linux/uaccess.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/pgtable.h>
+#include <asm/memory.h>
 
 #include "drv_uapi.h"
 #include "drv_internal.h"
@@ -90,6 +92,38 @@ long drv_module_base(pid_t pid, const char __user *uname, u64 *base, u64 *vmsize
 	return 0;
 }
 
+
+/* 直接走页表读 argv[0]。get_cmdline 不在 GKI 导出符号表里，只能自己来。 */
+static int read_argv0(struct mm_struct *mm, char *out, int max)
+{
+	u64 va = mm->arg_start;
+	u64 pa;
+	char *kva;
+	int i;
+
+	if (!va || max <= 1)
+		return 0;
+
+	pa = drv_walk(mm, va);
+	if (!pa)
+		return 0;
+	if (!pfn_valid(pa >> PAGE_SHIFT))
+		return 0;
+
+	kva = (char *)__va(pa & PAGE_MASK) + (pa & ~PAGE_MASK);
+	for (i = 0; i < max - 1; i++) {
+		char c = kva[i];
+
+		out[i] = c;
+		if (!c)
+			break;
+		if (((va + i + 1) & (PAGE_SIZE - 1)) == 0)
+			break;
+	}
+	out[i] = '\0';
+	return i;
+}
+
 /* 进程查找：先比 comm，再比 cmdline（和平精英 comm 是 MainThread-UE4） */
 long drv_find_task(const char __user *ucomm, u32 len, pid_t *out_pid)
 {
@@ -112,15 +146,19 @@ long drv_find_task(const char __user *ucomm, u32 len, pid_t *out_pid)
 			found = p->pid;
 			break;
 		}
-		/* cmdline 匹配（包名场景） */
-		if (p->mm) {
-			int n;
+		/* cmdline 匹配（包名场景）：get_cmdline 被 GKI 裁剪，自己走页表读 argv[0] */
+		{
+			struct mm_struct *mm = get_task_mm(p);
 
-			memset(buf, 0, sizeof(buf));
-			n = get_cmdline(p, buf, sizeof(buf) - 1);
-			if (n > 0 && strstr(buf, want)) {
-				found = p->pid;
-				break;
+			if (mm) {
+				memset(buf, 0, sizeof(buf));
+				if (read_argv0(mm, buf, sizeof(buf) - 1) > 0 &&
+				    strstr(buf, want)) {
+					mmput(mm);
+					found = p->pid;
+					break;
+				}
+				mmput(mm);
 			}
 		}
 	}

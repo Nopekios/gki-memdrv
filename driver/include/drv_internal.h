@@ -34,6 +34,8 @@ long drv_write_mem(pid_t pid, u64 va, const void __user *src, u32 size);
 long drv_read_multi(pid_t pid, const u64 __user *addrs, const u64 __user *bufs,
 		    const u32 __user *sizes, u32 count, u32 *ok_count);
 
+u64 drv_walk(struct mm_struct *mm, u64 va);
+
 /* ---- base_enum.c ---- */
 long drv_module_base(pid_t pid, const char __user *uname, u64 *base, u64 *vmsize);
 long drv_find_task(const char __user *ucomm, u32 len, pid_t *out_pid);
