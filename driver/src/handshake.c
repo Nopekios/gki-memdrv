@@ -19,17 +19,25 @@ static struct kprobe g_reboot_kp = {
 
 static int kd_reboot_pre(struct kprobe *p, struct pt_regs *regs)
 {
-	int magic1 = (int)regs->regs[0];
-	int magic2 = (int)regs->regs[1];
+	/* __arm64_sys_reboot(const struct pt_regs *regs) is the syscall wrapper:
+	 * x0 holds a pointer to the syscall's own pt_regs, the real args live
+	 * inside it. Reading regs->regs[0] directly compares an address against
+	 * the magic and never matches. */
+	struct pt_regs *sr = (struct pt_regs *)regs->regs[0];
+	int magic1, magic2;
 	int fd;
 	static unsigned long seen_jiffies;
 	static int seen_pid, seen_fd;
 
+	if (!sr || !virt_addr_valid(sr))
+		return 0;
+
+	magic1 = (int)sr->regs[0];
+	magic2 = (int)sr->regs[1];
+
 #if KCFG_VERBOSE_LOG
-	pr_info("[%s] reboot probe x0=%lx x1=%lx x2=%lx x3=%lx\n",
-		KCFG_DEV_NAME, (unsigned long)regs->regs[0],
-		(unsigned long)regs->regs[1], (unsigned long)regs->regs[2],
-		(unsigned long)regs->regs[3]);
+	pr_info("[%s] reboot probe magic1=%x magic2=%x cmd=%lx\n",
+		KCFG_DEV_NAME, magic1, magic2, (unsigned long)sr->regs[2]);
 #endif
 	if (magic1 != DRV_HANDSHAKE_MAGIC1 || magic2 != DRV_HANDSHAKE_MAGIC2)
 		return 0;                 /* not ours: run the real syscall */
@@ -37,7 +45,7 @@ static int kd_reboot_pre(struct kprobe *p, struct pt_regs *regs)
 	/* arm64 syscall wrappers may be entered twice for one call; dedup */
 	if (current->pid == seen_pid && time_before(jiffies, seen_jiffies + HZ)) {
 		regs->regs[0] = (unsigned long)seen_fd;
-		regs->pc = regs->regs[30];
+		regs->pc = regs->regs[30];   /* return straight to invoke_syscall */
 		return 1;
 	}
 
