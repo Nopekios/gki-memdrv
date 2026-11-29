@@ -1,0 +1,54 @@
+// main.c — 模块生命周期 + 设备节点注册
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/init.h>
+#include <linux/miscdevice.h>
+#include <linux/fs.h>
+#include <linux/version.h>
+
+#include "drv_uapi.h"
+#include "drv_internal.h"
+
+static struct miscdevice g_misc = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name  = KCFG_DEV_NAME,
+	.fops  = &drv_fops,
+	.mode  = 0600,
+};
+
+static int __init drv_init(void)
+{
+	int ret;
+
+	ret = misc_register(&g_misc);
+	if (ret) {
+		DLOGE("misc_register failed: %d", ret);
+		return ret;
+	}
+
+#if KCFG_HIDE_MODULE
+	drv_conceal_module();
+#endif
+
+	DLOGI("loaded abi=%08x node=/dev/%s page=%lu va_bits=%d",
+	      DRV_ABI_VERSION, KCFG_DEV_NAME, PAGE_SIZE,
+	      (int)(VA_BITS));
+	return 0;
+}
+
+static void __exit drv_exit(void)
+{
+#if KCFG_HIDE_MODULE
+	drv_unconceal_module();
+#endif
+	misc_deregister(&g_misc);
+	DLOGI("unloaded");
+}
+
+module_init(drv_init);
+module_exit(drv_exit);
+
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("GKI memory driver scaffold");
+MODULE_AUTHOR("nobody");
+MODULE_VERSION("0.1.0");

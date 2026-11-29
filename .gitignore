@@ -1,0 +1,18 @@
+# build outputs
+*.o
+*.o.cmd
+*.ko
+*.ko.cmd
+*.mod
+*.mod.c
+*.mod.o
+*.symvers
+*.order
+.tmp_versions/
+out/
+
+# local
+.DS_Store
+*.log
+*.tar.gz
+diagnostics/*.bin

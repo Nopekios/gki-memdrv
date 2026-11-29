@@ -1,0 +1,103 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      kmi:
+        description: 'KMI (android16-6.12 / android15-6.6 / all)'
+        required: false
+        default: 'android16-6.12'
+
+env:
+  DDK_TAG: '20260828'   # ghcr.io/ylarod/ddk 最新 release，6.12 需要这个及以后（KCFI）
+
+jobs:
+  kmod:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kmi:
+          - android16-6.12
+          - android15-6.6
+          - android14-6.1
+    container:
+      image: ghcr.io/ylarod/ddk:${{ matrix.kmi }}-${{ env.DDK_TAG }}
+      options: --user root
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: show toolchain
+        run: |
+          echo "KERNEL_SRC=$KERNEL_SRC"
+          ls "$KERNEL_SRC" | head
+          test -f "$KERNEL_SRC/Module.symvers" && echo "symvers OK: $(wc -l < $KERNEL_SRC/Module.symvers) symbols" || echo "NO SYMVERS"
+          clang --version | head -2
+
+      - name: build driver
+        run: |
+          cd driver
+          make clean || true
+          make -j"$(nproc)" VERBOSE=1
+          file *.ko || true
+          modinfo ./*.ko 2>/dev/null | head -20 || true
+
+      - name: upload ko
+        uses: actions/upload-artifact@v4
+        with:
+          name: gki-memdrv-${{ matrix.kmi }}
+          path: driver/*.ko
+          if-no-files-found: error
+
+  client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build client (arm64-v8a static)
+        run: |
+          cmake -S client -B out/client \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-30 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build out/client -j"$(nproc)"
+          ls -l out/client/
+
+      - name: upload client
+        uses: actions/upload-artifact@v4
+        with:
+          name: gki-memdrv-client
+          path: out/client/drvctl
+          if-no-files-found: error
+
+  bundle:
+    needs: [ kmod, client ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: pack
+        run: |
+          mkdir -p dist
+          for d in artifacts/*; do
+            n=$(basename "$d")
+            mkdir -p "dist/$n"
+            cp -r "$d"/* "dist/$n"/ 2>/dev/null || true
+          done
+          # 只保留目标 KMI 的 ko + client
+          cd dist
+          tar -czf ../gki-memdrv-android16-6.12.tar.gz \
+            gki-memdrv-android16-6.12/*.ko \
+            gki-memdrv-client/* 2>/dev/null || true
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gki-memdrv-bundle
+          path: gki-memdrv-android16-6.12.tar.gz
