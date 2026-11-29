@@ -1,14 +1,3 @@
----
-AIGC:
-    Label: "1"
-    ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: a3d734d04c4e7cc6599e959f16e7d2b5_7c41a1f7ebf211f1961f525400f8a581
-    ReservedCode1: 0EhjyTIlhe2NQVbz7kyVHLsxVE++s9LSd7UjrkPRwSQBudXA3no6TPJjzXNmrwCs1Iog6i32jIa5vK1BO3KcK48TxWe/qezIBlvdOfr8D3wBWeVkmdg/lttDy16cBelxCWXVKU/jjq9j39HafmybmTf6KX/8Qjv/ik267n9ct7TehFOKj7YS/zLMGIY=
-    ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: a3d734d04c4e7cc6599e959f16e7d2b5_7c41a1f7ebf211f1961f525400f8a581
-    ReservedCode2: 0EhjyTIlhe2NQVbz7kyVHLsxVE++s9LSd7UjrkPRwSQBudXA3no6TPJjzXNmrwCs1Iog6i32jIa5vK1BO3KcK48TxWe/qezIBlvdOfr8D3wBWeVkmdg/lttDy16cBelxCWXVKU/jjq9j39HafmybmTf6KX/8Qjv/ik267n9ct7TehFOKj7YS/zLMGIY=
----
-
 # gki-memdrv
 
 Android GKI 内核内存驱动脚手架：可 insmod 的 `.ko` + 跨进程读写 ioctl + 模块基址枚举 + 可选自隐藏。
@@ -115,4 +104,3 @@ ksud insmod /data/adb/agentd/bin/gki_memdrv.ko
 ## License
 
 GPL-2.0（内核模块必须 GPL 才能用 `kallsyms_lookup_name` 等导出符号）
-*（内容由AI生成，仅供参考）*

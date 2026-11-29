@@ -9,4 +9,3 @@ target_include_directories(drvctl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../driver/
 target_compile_options(drvctl PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 target_link_options(drvctl PRIVATE -static)
 set_target_properties(drvctl PROPERTIES OUTPUT_NAME drvctl)
-（内容由AI生成，仅供参考）
