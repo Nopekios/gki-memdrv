@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 # 说明：image 必须写成完整字符串。
 # 注意 jobs.<job_id>.container.image 不允许引用 env context，否则 workflow 解析失败。
 jobs:
@@ -56,6 +59,20 @@ jobs:
           name: build-log-${{ matrix.kmi }}
           path: driver/build.log
           if-no-files-found: ignore
+
+      # 把产物直接提交回仓库，方便从 raw.githubusercontent 直接拉取
+      - name: publish ko into repo
+        if: success()
+        run: |
+          set -e
+          mkdir -p artifacts
+          cp driver/*.ko artifacts/gki_memdrv.ko
+          ls -l artifacts/
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add artifacts/gki_memdrv.ko
+          git commit -m "ci: update gki_memdrv.ko [skip ci]" || echo "no change"
+          git push || echo "push skipped"
 
   client:
     runs-on: ubuntu-latest
