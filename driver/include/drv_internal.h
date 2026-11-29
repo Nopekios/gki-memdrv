@@ -41,6 +41,13 @@ long drv_module_base(pid_t pid, const char __user *uname, u64 *base, u64 *vmsize
 long drv_find_task(const char __user *ucomm, u32 len, pid_t *out_pid);
 long drv_dump_vmas(pid_t pid, void __user *ubuf, u32 max, u32 *count);
 
+/* ---- scan.c ---- */
+long drv_scan(struct drv_scan_req *req);
+
+/* ---- handshake.c ---- */
+int drv_handshake_register(void);
+void drv_handshake_unregister(void);
+
 /* ---- conceal.c ---- */
 void drv_conceal_module(void);
 void drv_unconceal_module(void);

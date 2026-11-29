@@ -1,4 +1,4 @@
-// main.c — 模块生命周期 + 设备节点注册
+// main.c - module lifecycle + device node registration
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
@@ -30,6 +30,13 @@ static int __init drv_init(void)
 	drv_conceal_module();
 #endif
 
+	ret = drv_handshake_register();
+	if (ret) {
+		DLOGE("handshake register failed: %d", ret);
+		misc_deregister(&g_misc);
+		return ret;
+	}
+
 	DLOGI("loaded abi=%08x node=/dev/%s page=%lu va_bits=%d",
 	      DRV_ABI_VERSION, KCFG_DEV_NAME, PAGE_SIZE,
 	      (int)(VA_BITS));
@@ -38,6 +45,7 @@ static int __init drv_init(void)
 
 static void __exit drv_exit(void)
 {
+	drv_handshake_unregister();
 #if KCFG_HIDE_MODULE
 	drv_unconceal_module();
 #endif
@@ -51,4 +59,4 @@ module_exit(drv_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("GKI memory driver scaffold");
 MODULE_AUTHOR("nobody");
-MODULE_VERSION("0.1.0");
+MODULE_VERSION("0.2.0");

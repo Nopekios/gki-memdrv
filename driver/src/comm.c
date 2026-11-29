@@ -34,7 +34,7 @@ static long drv_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		v.abi       = DRV_ABI_VERSION;
 		v.page_size = PAGE_SIZE;
 		v.va_bits   = VA_BITS;
-		v.features  = DRV_FEAT_RW | DRV_FEAT_MULTI;
+		v.features  = DRV_FEAT_RW | DRV_FEAT_MULTI | DRV_FEAT_SCAN;
 		v.kallsyms_text = 0;
 		if (copy_to_user(uarg, &v, sizeof(v)))
 			return -EFAULT;
@@ -107,6 +107,17 @@ static long drv_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		r.result = drv_read_multi(r.pid, (const u64 __user *)r.addrs,
 					  (const u64 __user *)r.bufs,
 					  (const u32 __user *)r.sizes, r.count, &ok);
+		if (copy_to_user(uarg, &r, sizeof(r)))
+			return -EFAULT;
+		return 0;
+	}
+
+	case DRV_CMD_SCAN: {
+		struct drv_scan_req r;
+
+		if (copy_from_user(&r, uarg, sizeof(r)))
+			return -EFAULT;
+		r.result = drv_scan(&r);
 		if (copy_to_user(uarg, &r, sizeof(r)))
 			return -EFAULT;
 		return 0;
