@@ -36,6 +36,30 @@ jobs:
           fi
           clang --version | head -2
 
+      # 编译能过不代表能 insmod：GKI 只导出 KMI 白名单符号，
+      # 没进 Module.symvers 的在装载时会报 Unknown symbol。
+      - name: check exported symbols
+        run: |
+          SV="$KERNEL_SRC/Module.symvers"
+          test -f "$SV" || { echo "no Module.symvers"; exit 0; }
+          echo "=== 关键符号导出情况 ==="
+          for s in \
+            uprobe_register uprobe_unregister_nosync uprobe_unregister_sync uprobe_apply \
+            kallsyms_on_each_symbol kallsyms_lookup_name register_kprobe unregister_kprobe \
+            filp_open fdget fget fput igrab iput kern_path \
+            copy_to_user_nofault copy_from_user_nofault \
+            set_memory_rw set_memory_ro set_memory_x probe_kernel_write \
+            follow_page vm_insert_page remap_pfn_range
+          do
+            if awk -v S="$s" '$2==S {found=1} END{exit !found}' "$SV"; then
+              awk -v S="$s" '$2==S {print "  EXPORTED  " $2 "   (" $4 ")"}' "$SV"
+            else
+              echo "  missing   $s"
+            fi
+          done
+          echo "=== 参考：所有 uprobe 相关导出 ==="
+          awk '$2 ~ /uprobe/ {print "  " $2 " (" $4 ")"}' "$SV" || true
+
       - name: build driver
         run: |
           set -o pipefail
