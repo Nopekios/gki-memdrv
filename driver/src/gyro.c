@@ -28,6 +28,7 @@ void drv_gyro_set(const struct drv_gyro *in)
 	g_gyro.x = in->x;
 	g_gyro.y = in->y;
 	g_gyro.z = in->z;
+	g_gyro.blend = in->blend;
 	spin_unlock_irqrestore(&g_gyro_lock, flags);
 
 	atomic64_inc(&g_gyro_wr);
@@ -36,7 +37,7 @@ void drv_gyro_set(const struct drv_gyro *in)
 /* handler 侧：返回 1 表示"现在有输出要写"，0 表示放真实数据过去。
    注意 enable=1 但 x/y 都是 0 也是合法状态——那是"主动写 0 停住"，
    和 enable=0（完全不介入）是两件事。 */
-int drv_gyro_snap(float *x, float *y)
+int drv_gyro_snap(float *x, float *y, float *blend)
 {
 	unsigned long flags;
 	int on;
@@ -45,8 +46,12 @@ int drv_gyro_snap(float *x, float *y)
 	on = g_gyro.enable ? 1 : 0;
 	*x = g_gyro.x;
 	*y = g_gyro.y;
+	*blend = g_gyro.blend;
 	spin_unlock_irqrestore(&g_gyro_lock, flags);
 
+	/* blend<=0 等于不介入，直接告诉调用方跳过，省掉一次读改写 */
+	if (on && *blend <= 0.f)
+		on = 0;
 	return on;
 }
 

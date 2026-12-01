@@ -125,6 +125,7 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 	unsigned int  stride;
 	unsigned int  i;
 	float xy[2];
+	float blend = 0.f;
 
 	g_stat.hits++;
 
@@ -155,8 +156,8 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 
 	stride = p->elem_size ? p->elem_size : DRV_EV_SIZE;
 
-	/* 没有输出就整段跳过，别白遍历 */
-	if (!drv_gyro_snap(&xy[0], &xy[1]))
+	/* 没有输出（或 blend<=0）就整段跳过，别白遍历 */
+	if (!drv_gyro_snap(&xy[0], &xy[1], &blend))
 		return 0;
 
 	for (i = 0; i < cnt; i++) {
@@ -173,8 +174,19 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 		if (!type_wanted(p->type_code, type))
 			continue;
 
+		/* 叠加而不是覆盖：先读设备真实角速度，再加上我们的修正量。
+		   覆盖模式下玩家甩动设备产生的输入会被整个抹掉（自瞄一开手腕就不管用），
+		   那不是「冲突」，是我们单方面抢走了控制权。 */
+		float real[2] = { 0.f, 0.f };
+		if (copy_from_user_nofault(real, (void __user *)(ev + DRV_EV_DATA_OFF),
+					   sizeof(real)))
+			continue;                  /* 读不到就放行原值，别硬写 */
+
+		real[0] += xy[0] * blend;
+		real[1] += xy[1] * blend;
+
 		if (p_copy_to_user_nofault((void __user *)(ev + DRV_EV_DATA_OFF),
-					   xy, sizeof(xy))) {
+					   real, sizeof(real))) {
 			g_stat.err++;
 			continue;
 		}
