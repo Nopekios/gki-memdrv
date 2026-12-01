@@ -154,14 +154,35 @@ struct drv_gyro {
 #define DRV_UPROBE_BIND    1
 #define DRV_UPROBE_UNBIND  2
 
-#define DRV_UPROBE_KIND_GYRO  1   /* 改 sensors_event_t 的 x/y */
+#define DRV_UPROBE_KIND_GYRO  1   /* 改事件里的 x/y */
 #define DRV_UPROBE_KIND_COUNT 2   /* 只计数，不做修改（先验命中再动数据） */
 
+/* 事件结构布局（ASensorEvent / sensors_event_t 同构）
+ *   0x00 version  0x04 sensor  0x08 type  0x0C reserved0
+ *   0x10 timestamp(int64)
+ *   0x18 data[0..]  -> x / y / z
+ */
+#define DRV_EV_TYPE_OFF  0x08
+#define DRV_EV_DATA_OFF  0x18
+#define DRV_EV_SIZE      104
+#define DRV_EV_TYPE_GYRO   4
+#define DRV_EV_TYPE_GYROU  16
+#define DRV_EV_TYPE_ACCEL  1
+
+/* 同一个符号在不同版本/不同函数里参数位置不一样，所以不能写死。
+ * 例：
+ *   convertToSensorEvent(const Event&, sensors_event_t*)     -> ptr=x1, 单元素
+ *   SensorEventQueue::write(this, tube, ASensorEvent*, count)-> ptr=x2, cnt=x3
+ */
 struct drv_uprobe_req {
 	s32  op;             /* DRV_UPROBE_BIND / DRV_UPROBE_UNBIND */
 	s32  kind;           /* DRV_UPROBE_KIND_* */
 	u64  offset;         /* 目标符号在 .so 里的文件偏移 */
 	char path[256];      /* 目标 .so 绝对路径 */
+	u8   arg_ptr;        /* 事件数组指针所在寄存器 0..7 */
+	u8   arg_cnt;        /* 元素个数所在寄存器 0..7；0xFF = 单元素 */
+	u8   elem_size;      /* 元素跨度，0 = 104（ASensorEvent） */
+	u8   type_code;      /* 只改这一种 type；0 = 陀螺仪(4/16)，1 = 加速度计，0xFF = 全部 */
 	s64  result;
 };
 
