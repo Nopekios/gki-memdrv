@@ -42,6 +42,9 @@ typedef int64_t  s64;
 #define DRV_CMD_DUMP_VMAS   0x12
 #define DRV_CMD_READ_MULTI  0x13
 #define DRV_CMD_SCAN        0x14   /* batch walk + field extract (ESP main path) */
+#define DRV_CMD_GYRO        0x20   /* 写陀螺仪输出；uprobe handler 读它 */
+#define DRV_CMD_UPROBE      0x21   /* 绑定/解绑一个用户态函数探针 */
+#define DRV_CMD_UPROBE_STAT 0x22
 
 /* ---------------- structs ---------------- */
 struct drv_mem_req {
@@ -136,11 +139,48 @@ struct drv_version {
 	u64 kallsyms_text;
 };
 
+/* ---------------- 陀螺仪输出 ----------------
+   结构只有 12 字节有效载荷，和参考实现的 sGyro{enable,x,y} 对齐。
+   enable=0 时 handler 不写目标，等价于"停"——必须真写 0，
+   因为陀螺仪输出是角速度，积分有残值，不归零视角会持续缓转。 */
+struct drv_gyro {
+	u32 enable;
+	float x, y, z;
+};
+
+/* ---------------- 用户态函数探针 ----------------
+   offset 是文件内偏移（不是虚拟地址）：uprobe_register(inode, offset, uc)。
+   路径是绝对路径，内核用 kern_path 拿 inode，不受目标进程 SELinux 限制。 */
+#define DRV_UPROBE_BIND    1
+#define DRV_UPROBE_UNBIND  2
+
+#define DRV_UPROBE_KIND_GYRO  1   /* 改 sensors_event_t 的 x/y */
+#define DRV_UPROBE_KIND_COUNT 2   /* 只计数，不做修改（先验命中再动数据） */
+
+struct drv_uprobe_req {
+	s32  op;             /* DRV_UPROBE_BIND / DRV_UPROBE_UNBIND */
+	s32  kind;           /* DRV_UPROBE_KIND_* */
+	u64  offset;         /* 目标符号在 .so 里的文件偏移 */
+	char path[256];      /* 目标 .so 绝对路径 */
+	s64  result;
+};
+
+struct drv_uprobe_stat {
+	u32 hits;            /* handler 命中次数 */
+	u32 writes;          /* 实际改写次数 */
+	u32 active;          /* 当前挂着的探针数 */
+	u32 err;             /* 失败次数（路径/偏移/copy 失败） */
+	u64 last_x0;         /* 最近一次命中时的 x0，用来核对参数布局 */
+	u64 last_type;       /* 从事件里读到的 type 字段（4/16 = 陀螺仪） */
+};
+
 #define DRV_FEAT_RW      (1u << 0)
 #define DRV_FEAT_MULTI   (1u << 1)
 #define DRV_FEAT_HWBP    (1u << 2)
 #define DRV_FEAT_PTEHOOK (1u << 3)
 #define DRV_FEAT_SCAN    (1u << 4)
+#define DRV_FEAT_GYRO    (1u << 5)
+#define DRV_FEAT_UPROBE  (1u << 6)
 
 #define DRV_VM_READ  0x1u
 #define DRV_VM_WRITE 0x2u

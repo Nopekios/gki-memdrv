@@ -53,6 +53,16 @@ void drv_handshake_unregister(void);
 void drv_conceal_module(void);
 void drv_unconceal_module(void);
 
+/* ---- gyro.c ---- */
+void drv_gyro_set(const struct drv_gyro *in);   /* ioctl 侧：进程上下文 */
+int  drv_gyro_snap(float *x, float *y);         /* handler 侧：原子上下文，只读 */
+s64  drv_gyro_writes(void);
+
+/* ---- uprobe.c ---- */
+long drv_uprobe_ctl(struct drv_uprobe_req *req);
+struct drv_uprobe_stat *drv_uprobe_stat(void);
+void drv_uprobe_exit(void);
+
 /* ---- comm.c ---- */
 extern const struct file_operations drv_fops;
 

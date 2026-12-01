@@ -42,7 +42,8 @@ static long drv_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		v.abi       = DRV_ABI_VERSION;
 		v.page_size = PAGE_SIZE;
 		v.va_bits   = VA_BITS;
-		v.features  = DRV_FEAT_RW | DRV_FEAT_MULTI | DRV_FEAT_SCAN;
+		v.features  = DRV_FEAT_RW | DRV_FEAT_MULTI | DRV_FEAT_SCAN |
+			      DRV_FEAT_GYRO | DRV_FEAT_UPROBE;
 		v.kallsyms_text = 0;
 		if (copy_to_user(uarg, &v, sizeof(v)))
 			return -EFAULT;
@@ -127,6 +128,35 @@ static long drv_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -EFAULT;
 		r.result = drv_scan(&r);
 		if (copy_to_user(uarg, &r, sizeof(r)))
+			return -EFAULT;
+		return 0;
+	}
+
+	case DRV_CMD_GYRO: {
+		struct drv_gyro g;
+
+		if (copy_from_user(&g, uarg, sizeof(g)))
+			return -EFAULT;
+		drv_gyro_set(&g);
+		return 0;
+	}
+
+	case DRV_CMD_UPROBE: {
+		struct drv_uprobe_req r;
+
+		if (copy_from_user(&r, uarg, sizeof(r)))
+			return -EFAULT;
+		r.path[sizeof(r.path) - 1] = '\0';
+		r.result = drv_uprobe_ctl(&r);
+		if (copy_to_user(uarg, &r, sizeof(r)))
+			return -EFAULT;
+		return 0;
+	}
+
+	case DRV_CMD_UPROBE_STAT: {
+		struct drv_uprobe_stat s = *drv_uprobe_stat();
+
+		if (copy_to_user(uarg, &s, sizeof(s)))
 			return -EFAULT;
 		return 0;
 	}

@@ -45,6 +45,7 @@ static int __init drv_init(void)
 
 static void __exit drv_exit(void)
 {
+	drv_uprobe_exit();
 	drv_handshake_unregister();
 #if KCFG_HIDE_MODULE
 	drv_unconceal_module();

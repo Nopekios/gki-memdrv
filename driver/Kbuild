@@ -4,7 +4,7 @@
 MODULE_NAME := gki_memdrv
 
 obj-m := $(MODULE_NAME).o
-$(MODULE_NAME)-objs := src/main.o src/comm.o src/memory.o src/base_enum.o src/conceal.o src/scan.o src/handshake.o
+$(MODULE_NAME)-objs := src/main.o src/comm.o src/memory.o src/base_enum.o src/conceal.o src/scan.o src/handshake.o src/gyro.o src/uprobe.o
 
 ccflags-y += -I$(src)/include
 ccflags-y += -DKCFG_DEV_NAME=\"$(if $(DEV_NAME),$(DEV_NAME),kd_7f3a91c2)\"
