@@ -2,25 +2,33 @@
 //
 // 为什么是 uprobe 而不是注入：
 //   system_server 里 dlopen 一个 so 再 inline hook，会在目标进程的 /proc/pid/maps
-//   留下非系统路径的可执行映射，而且 Arkari/PLT hook 改的正是 .text 前几个字节，
+//   留下非系统路径的可执行映射，而且 Arkai/PLT hook 改的正是 .text 头几个字节，
 //   撞 libtersafe 的 inline_hook_opcode_dismatch。
-//   uprobe 的代价是"内核在目标函数入口放一条 BRK"——目标那一条指令同样被改过，
-//   所以落点必须选在游戏侧不会做 opcode 校验的函数上（见 docs/SECURITY-SURFACE.md §11.5）。
+//   uprobe 的代价是"内核在目标函数入口放一条 BRK"——那一条指令同样被改过，
+//   所以落点要选游戏侧不做 opcode 校验的函数（见 docs/SECURITY-SURFACE.md §11.5）。
 //
-// 生命周期：bind 拿 inode → uprobe_register；unbind 时 uprobe_unregister + iput。
-// iput 必须在 unregister 之后，否则 inode 可能先被回收。
+// 符号解析（这段是这套东西能不能跑的关键）：
+//   GKI 只导出 KMI 白名单，实测设备上 uprobe_register / uprobe_unregister_* /
+//   filp_open / copy_to_user_nofault 的 __ksymtab 全是空的，直接引用会在 insmod
+//   时报 Unknown symbol（编译期看不出来，DDK 的 Module.symvers 是完整内核的符号表）。
+//   但 register_kprobe 是导出的，而 kprobe 内部按符号名走 kallsyms 解析，
+//   不受 __ksymtab 限制 —— 所以用它把地址捞出来，转成函数指针调用。
+//
+// 生命周期：bind 拿 inode -> uprobe_register；unbind 时 nosync + sync + iput。
+// sync 不能省，它等 RCU 宽限期确认没有 handler 还在跑，少了这句紧接 kfree 就是 UAF。
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/uprobes.h>
+#include <linux/kprobes.h>
 #include <linux/uaccess.h>
 #include <linux/slab.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/fs.h>
-#include <linux/fcntl.h>
-#include <linux/err.h>
+#include <linux/namei.h>
 #include <linux/path.h>
 #include <linux/dcache.h>
+#include <linux/err.h>
 #include <linux/errno.h>
 
 #include "drv_uapi.h"
@@ -29,16 +37,29 @@
 /* sensors_event_t 字段布局（AOSP 标准，上机必须核对）
  *   0x00 version(int32)  0x04 sensor(int32)  0x08 type(int32)  0x0C reserved0
  *   0x10 timestamp(int64)
- *   0x18 data[0..]  → gyro 的 x / y / z
+ *   0x18 data[0..]  -> gyro 的 x / y / z
  */
 #define SEV_TYPE_OFF   0x08
 #define SEV_DATA_OFF   0x18
 #define SEV_TYPE_GYRO  4
 #define SEV_TYPE_GYROU 16
 
+/* ---- 通过 kprobe 解析出来的内核函数指针 ----
+   签名必须和内核完全一致，KCFI 会在间接调用点做类型校验。 */
+typedef struct uprobe *(*fn_uprobe_register)(struct inode *, loff_t, loff_t,
+					     struct uprobe_consumer *);
+typedef void (*fn_uprobe_unreg_nosync)(struct uprobe *, struct uprobe_consumer *);
+typedef void (*fn_uprobe_unreg_sync)(void);
+typedef long (*fn_copy_to_user_nofault)(void __user *, const void *, size_t);
+
+static fn_uprobe_register      p_uprobe_register;
+static fn_uprobe_unreg_nosync  p_uprobe_unreg_nosync;
+static fn_uprobe_unreg_sync    p_uprobe_unreg_sync;
+static fn_copy_to_user_nofault p_copy_to_user_nofault;
+
 struct drv_probe {
 	struct uprobe_consumer uc;
-	struct uprobe         *uprobe;   /* 6.12: register 返回的句柄，unregister 要它 */
+	struct uprobe         *uprobe;
 	struct inode          *ino;
 	u64                    offset;
 	u32                    kind;
@@ -48,6 +69,45 @@ struct drv_probe {
 static LIST_HEAD(g_probes);
 static DEFINE_MUTEX(g_probe_lock);
 static struct drv_uprobe_stat g_stat;
+
+/* 用 kprobe 拿符号地址：register_kprobe 按名字解析，绕开 __ksymtab */
+static void *kprobe_resolve(const char *name)
+{
+	struct kprobe kp;
+	void *addr = NULL;
+
+	memset(&kp, 0, sizeof(kp));
+	kp.symbol_name = name;
+
+	if (register_kprobe(&kp) != 0) {
+		DLOGE("kprobe_resolve: %s not found", name);
+		return NULL;
+	}
+	addr = (void *)kp.addr;
+	unregister_kprobe(&kp);
+	return addr;
+}
+
+int drv_uprobe_init(void)
+{
+	p_uprobe_register     = (fn_uprobe_register)kprobe_resolve("uprobe_register");
+	p_uprobe_unreg_nosync = (fn_uprobe_unreg_nosync)kprobe_resolve("uprobe_unregister_nosync");
+	p_uprobe_unreg_sync   = (fn_uprobe_unreg_sync)kprobe_resolve("uprobe_unregister_sync");
+	p_copy_to_user_nofault = (fn_copy_to_user_nofault)kprobe_resolve("copy_to_user_nofault");
+
+	if (!p_uprobe_register || !p_uprobe_unreg_nosync || !p_uprobe_unreg_sync) {
+		DLOGE("uprobe api unresolved: reg=%px nosync=%px sync=%px",
+		      p_uprobe_register, p_uprobe_unreg_nosync, p_uprobe_unreg_sync);
+		return -ENOSYS;
+	}
+	if (!p_copy_to_user_nofault)
+		DLOGE("copy_to_user_nofault unresolved, gyro writes will be skipped");
+
+	DLOGI("uprobe api ready: reg=%px nosync=%px sync=%px writenofault=%px",
+	      p_uprobe_register, p_uprobe_unreg_nosync, p_uprobe_unreg_sync,
+	      p_copy_to_user_nofault);
+	return 0;
+}
 
 static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 {
@@ -59,16 +119,16 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 	g_stat.hits++;
 	g_stat.last_x0 = evp;
 
-	/* 只计数探针：先验命中，不改数据。上机第一步就用它 */
+	/* 只计数探针：先验命中，不改数据 */
 	if (p->kind != DRV_UPROBE_KIND_GYRO)
 		return 0;
 
-	if (!evp) {
+	if (!evp || !p_copy_to_user_nofault) {
 		g_stat.err++;
 		return 0;
 	}
 
-	/* handler 跑在目标进程上下文里，但处于原子状态，只能用 nofault 版本 */
+	/* handler 跑在目标进程上下文但处于原子状态，只能用 nofault 版本 */
 	if (copy_from_user_nofault(&type, (void __user *)(evp + SEV_TYPE_OFF), sizeof(type))) {
 		g_stat.err++;
 		return 0;
@@ -81,7 +141,7 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 	if (!drv_gyro_snap(&xy[0], &xy[1]))
 		return 0;
 
-	if (copy_to_user_nofault((void __user *)(evp + SEV_DATA_OFF), xy, sizeof(xy))) {
+	if (p_copy_to_user_nofault((void __user *)(evp + SEV_DATA_OFF), xy, sizeof(xy))) {
 		g_stat.err++;
 		return 0;
 	}
@@ -92,20 +152,17 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 
 static struct inode *probe_inode(const char *path)
 {
-	struct file *f;
+	struct path p;
 	struct inode *ino;
 
-	/* 用 filp_open，不用 kern_path：
-	   kern_path 在 fs/namei.c 里没有 EXPORT_SYMBOL，GKI 模块拿不到；
-	   filp_open 是导出的。顺带省掉 LOOKUP_FOLLOW 那套 flags。 */
-	f = filp_open(path, O_RDONLY, 0);
-	if (IS_ERR(f)) {
-		DLOGE("uprobe: open failed %ld: %s", PTR_ERR(f), path);
+	/* kern_path 和 igrab 在设备上是导出的（实测 __ksymtab 有），可以直接用 */
+	if (kern_path(path, LOOKUP_FOLLOW, &p)) {
+		DLOGE("uprobe: path not found: %s", path);
 		return NULL;
 	}
 
-	ino = igrab(file_inode(f));
-	filp_close(f, NULL);
+	ino = igrab(d_inode(p.dentry));
+	path_put(&p);
 
 	if (!ino)
 		DLOGE("uprobe: igrab failed: %s", path);
@@ -116,9 +173,8 @@ static long probe_bind(struct drv_uprobe_req *req)
 {
 	struct drv_probe *p;
 	struct drv_probe *it;
-	int ret;
+	long ret;
 
-	/* 先查重：同 inode + 同 offset 只允许一条，重复 register 会让内核建两份 */
 	mutex_lock(&g_probe_lock);
 	list_for_each_entry(it, &g_probes, node) {
 		if (it->offset == req->offset) {
@@ -143,13 +199,11 @@ static long probe_bind(struct drv_uprobe_req *req)
 		return -ENOENT;
 	}
 
-	/* 6.12 的签名是 4 参：ref_ctr_offset 传 0（不用 USDT 引用计数），
-	   返回 struct uprobe*，失败返回 ERR_PTR。 */
-	p->uprobe = uprobe_register(p->ino, p->offset, 0, &p->uc);
+	/* 6.12 的签名是 4 参：ref_ctr_offset 传 0（不用 USDT 引用计数） */
+	p->uprobe = p_uprobe_register(p->ino, p->offset, 0, &p->uc);
 	if (IS_ERR(p->uprobe)) {
 		ret = PTR_ERR(p->uprobe);
-		/* -ENOSYS = 内核没开 CONFIG_UPROBES；-EINVAL = 偏移不在可执行段 */
-		DLOGE("uprobe_register failed: %d off=0x%llx", ret, req->offset);
+		DLOGE("uprobe_register failed: %ld off=0x%llx", ret, req->offset);
 		p->uprobe = NULL;
 		iput(p->ino);
 		kfree(p);
@@ -166,6 +220,14 @@ static long probe_bind(struct drv_uprobe_req *req)
 	return 0;
 }
 
+static void probe_detach(struct drv_probe *it)
+{
+	p_uprobe_unreg_nosync(it->uprobe, &it->uc);
+	p_uprobe_unreg_sync();
+	iput(it->ino);
+	kfree(it);
+}
+
 static long probe_unbind(struct drv_uprobe_req *req)
 {
 	struct drv_probe *it;
@@ -180,13 +242,7 @@ static long probe_unbind(struct drv_uprobe_req *req)
 		list_del(&it->node);
 		mutex_unlock(&g_probe_lock);
 
-		/* 6.12 没有 uprobe_unregister，拆成 nosync + sync 两步。
-		   sync 必须调：它等 RCU 宽限期确认没有 handler 还在跑，
-		   少了这句紧接着 iput/kfree 就是 UAF。 */
-		uprobe_unregister_nosync(it->uprobe, &it->uc);
-		uprobe_unregister_sync();
-		iput(it->ino);
-		kfree(it);
+		probe_detach(it);
 
 		mutex_lock(&g_probe_lock);
 		g_stat.active--;
@@ -199,6 +255,9 @@ static long probe_unbind(struct drv_uprobe_req *req)
 
 long drv_uprobe_ctl(struct drv_uprobe_req *req)
 {
+	if (!p_uprobe_register)
+		return -ENOSYS;
+
 	if (req->op == DRV_UPROBE_BIND) {
 		if (req->path[sizeof(req->path) - 1] != '\0')
 			return -EINVAL;
@@ -225,13 +284,7 @@ void drv_uprobe_exit(void)
 		list_del(&it->node);
 		mutex_unlock(&g_probe_lock);
 
-		/* 6.12 没有 uprobe_unregister，拆成 nosync + sync 两步。
-		   sync 必须调：它等 RCU 宽限期确认没有 handler 还在跑，
-		   少了这句紧接着 iput/kfree 就是 UAF。 */
-		uprobe_unregister_nosync(it->uprobe, &it->uc);
-		uprobe_unregister_sync();
-		iput(it->ino);
-		kfree(it);
+		probe_detach(it);
 
 		mutex_lock(&g_probe_lock);
 		g_stat.active--;

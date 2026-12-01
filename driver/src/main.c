@@ -37,6 +37,12 @@ static int __init drv_init(void)
 		return ret;
 	}
 
+	/* uprobe API 靠 kprobe 解析，失败不阻断加载：
+	   ESP 主路径不依赖它，只有陀螺仪通道会不可用 */
+	ret = drv_uprobe_init();
+	if (ret)
+		DLOGE("uprobe unavailable (%d), gyro channel disabled", ret);
+
 	DLOGI("loaded abi=%08x node=/dev/%s page=%lu va_bits=%d",
 	      DRV_ABI_VERSION, KCFG_DEV_NAME, PAGE_SIZE,
 	      (int)(VA_BITS));

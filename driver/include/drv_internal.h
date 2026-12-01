@@ -59,6 +59,7 @@ int  drv_gyro_snap(float *x, float *y);         /* handler 侧：原子上下文
 s64  drv_gyro_writes(void);
 
 /* ---- uprobe.c ---- */
+int  drv_uprobe_init(void);     /* 用 kprobe 解析 uprobe API 地址 */
 long drv_uprobe_ctl(struct drv_uprobe_req *req);
 struct drv_uprobe_stat *drv_uprobe_stat(void);
 void drv_uprobe_exit(void);
