@@ -17,6 +17,8 @@
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/fs.h>
+#include <linux/fcntl.h>
+#include <linux/err.h>
 #include <linux/path.h>
 #include <linux/dcache.h>
 #include <linux/errno.h>
@@ -36,6 +38,7 @@
 
 struct drv_probe {
 	struct uprobe_consumer uc;
+	struct uprobe         *uprobe;   /* 6.12: register 返回的句柄，unregister 要它 */
 	struct inode          *ino;
 	u64                    offset;
 	u32                    kind;
@@ -89,15 +92,20 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 
 static struct inode *probe_inode(const char *path)
 {
-	struct path p;
+	struct file *f;
 	struct inode *ino;
 
-	if (kern_path(path, LOOKUP_FOLLOW, &p)) {
-		DLOGE("uprobe: path not found: %s", path);
+	/* 用 filp_open，不用 kern_path：
+	   kern_path 在 fs/namei.c 里没有 EXPORT_SYMBOL，GKI 模块拿不到；
+	   filp_open 是导出的。顺带省掉 LOOKUP_FOLLOW 那套 flags。 */
+	f = filp_open(path, O_RDONLY, 0);
+	if (IS_ERR(f)) {
+		DLOGE("uprobe: open failed %ld: %s", PTR_ERR(f), path);
 		return NULL;
 	}
-	ino = igrab(d_inode(p.dentry));
-	path_put(&p);
+
+	ino = igrab(file_inode(f));
+	filp_close(f, NULL);
 
 	if (!ino)
 		DLOGE("uprobe: igrab failed: %s", path);
@@ -135,10 +143,14 @@ static long probe_bind(struct drv_uprobe_req *req)
 		return -ENOENT;
 	}
 
-	ret = uprobe_register(p->ino, p->offset, &p->uc);
-	if (ret) {
-		/* -ENOSYS = 内核没开 CONFIG_UPROBES；-EINVAL = offset 不在可执行段 */
+	/* 6.12 的签名是 4 参：ref_ctr_offset 传 0（不用 USDT 引用计数），
+	   返回 struct uprobe*，失败返回 ERR_PTR。 */
+	p->uprobe = uprobe_register(p->ino, p->offset, 0, &p->uc);
+	if (IS_ERR(p->uprobe)) {
+		ret = PTR_ERR(p->uprobe);
+		/* -ENOSYS = 内核没开 CONFIG_UPROBES；-EINVAL = 偏移不在可执行段 */
 		DLOGE("uprobe_register failed: %d off=0x%llx", ret, req->offset);
+		p->uprobe = NULL;
 		iput(p->ino);
 		kfree(p);
 		g_stat.err++;
@@ -168,8 +180,11 @@ static long probe_unbind(struct drv_uprobe_req *req)
 		list_del(&it->node);
 		mutex_unlock(&g_probe_lock);
 
-		/* 先 unregister 再 iput：反过来 inode 可能已被回收 */
-		uprobe_unregister(it->ino, it->offset, &it->uc);
+		/* 6.12 没有 uprobe_unregister，拆成 nosync + sync 两步。
+		   sync 必须调：它等 RCU 宽限期确认没有 handler 还在跑，
+		   少了这句紧接着 iput/kfree 就是 UAF。 */
+		uprobe_unregister_nosync(it->uprobe, &it->uc);
+		uprobe_unregister_sync();
 		iput(it->ino);
 		kfree(it);
 
@@ -210,7 +225,11 @@ void drv_uprobe_exit(void)
 		list_del(&it->node);
 		mutex_unlock(&g_probe_lock);
 
-		uprobe_unregister(it->ino, it->offset, &it->uc);
+		/* 6.12 没有 uprobe_unregister，拆成 nosync + sync 两步。
+		   sync 必须调：它等 RCU 宽限期确认没有 handler 还在跑，
+		   少了这句紧接着 iput/kfree 就是 UAF。 */
+		uprobe_unregister_nosync(it->uprobe, &it->uc);
+		uprobe_unregister_sync();
 		iput(it->ino);
 		kfree(it);
 
