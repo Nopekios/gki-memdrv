@@ -23,6 +23,7 @@
 #include <linux/uprobes.h>
 #include <linux/kprobes.h>
 #include <linux/uaccess.h>
+#include <linux/mm.h>		/* untagged_addr */
 #include <linux/slab.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
@@ -140,6 +141,12 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 		g_stat.err++;
 		return 0;
 	}
+
+	/* 关键：Android 堆指针带 MTE tag。实测 x1 = 0xb40000776fe664d0，
+	   高 8 位 0xb4 是 tag，copy_*_user_nofault 不会自动去标签，
+	   直接拿带 tag 的地址读会一路 EFAULT —— 表现就是 hits 涨、err 同步涨、writes 恒 0。 */
+	base = (unsigned long)untagged_addr((void __user *)base);
+
 	g_stat.last_x0 = base;
 
 	cnt = (p->arg_cnt == 0xFF || p->arg_cnt > 7) ? 1 : regs->regs[p->arg_cnt];
