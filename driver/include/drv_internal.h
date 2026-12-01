@@ -55,7 +55,7 @@ void drv_unconceal_module(void);
 
 /* ---- gyro.c ---- */
 void drv_gyro_set(const struct drv_gyro *in);   /* ioctl 侧：进程上下文 */
-int  drv_gyro_snap(float *x, float *y, float *blend); /* handler 侧：原子上下文，只读 */
+int  drv_gyro_snap(float *x, float *y, u32 *blend);  /* handler 侧：原子上下文，只读 */
 s64  drv_gyro_writes(void);
 
 /* ---- uprobe.c ---- */

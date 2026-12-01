@@ -65,6 +65,9 @@ struct drv_probe {
 	struct list_head       node;
 };
 
+/* 事件计数：probabilistic blending 用，纯整数 */
+static u32 g_evtick;
+
 static LIST_HEAD(g_probes);
 static DEFINE_MUTEX(g_probe_lock);
 static struct drv_uprobe_stat g_stat;
@@ -125,7 +128,7 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 	unsigned int  stride;
 	unsigned int  i;
 	float xy[2];
-	float blend = 0.f;
+	u32   blend = 0;
 
 	g_stat.hits++;
 
@@ -174,19 +177,16 @@ static int probe_handler(struct uprobe_consumer *uc, struct pt_regs *regs)
 		if (!type_wanted(p->type_code, type))
 			continue;
 
-		/* 叠加而不是覆盖：先读设备真实角速度，再加上我们的修正量。
-		   覆盖模式下玩家甩动设备产生的输入会被整个抹掉（自瞄一开手腕就不管用），
-		   那不是「冲突」，是我们单方面抢走了控制权。 */
-		float real[2] = { 0.f, 0.f };
-		if (copy_from_user_nofault(real, (void __user *)(ev + DRV_EV_DATA_OFF),
-					   sizeof(real)))
-			continue;                  /* 读不到就放行原值，别硬写 */
-
-		real[0] += xy[0] * blend;
-		real[1] += xy[1] * blend;
+		/* 按比例介入：每 100 个事件里前 blend 个覆盖，其余放行真实值。
+		   不用「真实值 + 修正量*blend」是因为内核模块不能做浮点运算
+		   （-mgeneral-regs-only，编译出来是 fmaf/__lesf2，内核不导出这两个符号，
+		   insmod 直接 Unknown symbol）。这里全程整数，安全。 */
+		g_evtick++;
+		if (blend < 100 && (g_evtick % 100) >= blend)
+			continue;                  /* 本次放行设备真实数据 */
 
 		if (p_copy_to_user_nofault((void __user *)(ev + DRV_EV_DATA_OFF),
-					   real, sizeof(real))) {
+					   xy, sizeof(xy))) {
 			g_stat.err++;
 			continue;
 		}

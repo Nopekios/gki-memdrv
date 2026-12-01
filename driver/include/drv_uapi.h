@@ -146,12 +146,14 @@ struct drv_version {
 struct drv_gyro {
 	u32 enable;
 	float x, y, z;
-	/* 介入比例 0.0~1.0。
-	   1.0 = 完全覆盖真实角速度（手甩动会被完全抹掉，早期版本就是这个行为）；
-	   0.0 = 完全不介入。
-	   叠加式：handler 先读设备真实角速度，再 += 本值 * blend。
-	   这样玩家甩视角和自瞄修正是相加关系，不会互相打架。 */
-	float blend;
+	/* 介入比例，整数百分比 0~100。
+	   注意：内核模块禁止浮点运算（Kbuild 有 -mgeneral-regs-only），
+	   handler 里做 x*blend 之类的运算会被编译成 fmaf/__lesf2 调用，
+	   而这两个符号内核没导出，insmod 直接报 Unknown symbol。
+	   所以这里用整数百分比 + 事件计数做「概率覆盖」：
+	   每 100 个陀螺仪事件里，前 blend 个用我们的值覆盖，其余放行真实值。
+	   效果上等价于按比例介入，且全程只有整数运算。 */
+	u32 blend;
 	u32 pad;
 };
 
